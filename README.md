@@ -21,6 +21,15 @@ See `SETUP.md` for going live and `docs/SPEC.md` for where the product spec live
 - **Reports** — the compliance report: every box closed (or opened) in a day, range or month,
   with serial, open and close times, receipt invoice, and the ticket-sheet attributes as they
   were when the box was received. Summary cards, sort on any column, print, CSV.
+- **Box prices** — every box carries its own price. The game's catalog price is only what a new
+  box starts at; **Set price** (Inventory → open a game, or on Receive for the box just scanned)
+  gives one box, or several ticked together, a custom price. Value, Dashboard and the compliance
+  report (cost of game, net profit) all use each box's own price. Changing a price that is already
+  set asks for the admin PIN, except on the delivery being scanned.
+- **Import Boxes** (admin) — bring in boxes on hand from the instant-ticket inventory spreadsheet
+  (CSV). Preview first: games matched by form # and name, new games added, spreadsheet auto-fill
+  and typo'd years corrected, duplicates skipped or held back, odd prices flagged. Each box keeps
+  its own price; re-running a file adds nothing twice.
 - **Inventory, Open Orders, Accounting, History, Dashboard, Games, Settings** — carried over from
   the bingo app, simplified to one location and box-only games.
 

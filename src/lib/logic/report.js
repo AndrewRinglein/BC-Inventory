@@ -3,6 +3,9 @@
 
 import { gameOf, ticketsIn, localYmd } from './bc.js';
 import { closedAt } from './boxes.js';
+import { boxPrice, isPriced, netProfitFor } from './boxPrice.js';
+
+const numOrNull = (v) => (v == null || v === '' ? null : Number(v));
 
 export const dayOf = (iso) => (iso ? localYmd(new Date(iso)) : null);
 
@@ -39,7 +42,10 @@ export function reportRow(b, { pmap, vmap, smap }) {
     left: b.state === 'closed_unsold' ? Number(b.tickets_remaining || 0)
       : b.state === 'opened' && b.tickets_remaining != null ? Number(b.tickets_remaining) : null,
     tickets: ticketsIn(b, p),
-    cost: Number(b.cost) || 0,
+    // this box's own price (boxes of one game can cost different amounts), else the game's
+    cost: isPriced(b, p) ? boxPrice(b, p) : 0,
+    // net profit follows the box's price; with no price known, the ticket sheet's figure
+    net: isPriced(b, p) ? netProfitFor(g, boxPrice(b, p)) ?? numOrNull(g.net_profit) : numOrNull(g.net_profit),
   };
 }
 
@@ -76,7 +82,7 @@ export function buildReport({ boxes, products, vendors, shipments, period }) {
       idealGross: sum(sold, 'ideal_gross_receipts'),
       idealCashPrize: sum(sold, 'ideal_cash_prize'),
       idealProfit: sum(sold, 'ideal_profit'),
-      netProfit: sum(sold, 'net_profit'),
+      netProfit: Math.round(sold.reduce((a, r) => a + (Number(r.net) || 0), 0) * 100) / 100,
       progressive: sum(sold, 'progressive_amount'),
       costClosed: Math.round(closed.reduce((a, r) => a + r.cost, 0) * 100) / 100,
     },

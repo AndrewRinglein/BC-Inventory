@@ -6,6 +6,9 @@ import { buildShortageEmail, buildDeliveredEmail, senderFor } from '../lib/logic
 import { receivedLine, missingLine, extraLine } from '../lib/logic/receiving.js';
 import AddGameModal from './AddGameModal.jsx';
 import GamePickModal from './GamePickModal.jsx';
+import BoxPriceModal from './BoxPriceModal.jsx';
+import { fmtMoney } from '../lib/logic/po.js';
+import { boxPrice, isPriced, isCustomPrice } from '../lib/logic/boxPrice.js';
 
 /**
  * Receive — check a delivery in by scanning every box.
@@ -40,6 +43,7 @@ export default function Receive() {
   const [emails, setEmails] = useState(null);
   const [busy, setBusy] = useState(false);
   const [arrivals, setArrivals] = useState([]);
+  const [pricing, setPricing] = useState(null);        // { box, product } — custom price for a box just scanned
   const scanBoxRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const live = useRef({});
@@ -55,7 +59,7 @@ export default function Receive() {
 
   useEffect(() => { store.getArrivals(hall).then(setArrivals).catch(() => setArrivals([])); }, [hall, boxes, store]);
 
-  useEffect(() => { if (stage === 'scan' && !addGame && !choose) scanBoxRef.current?.focus(); }, [stage, addGame, choose, poId]);
+  useEffect(() => { if (stage === 'scan' && !addGame && !choose && !pricing) scanBoxRef.current?.focus(); }, [stage, addGame, choose, poId, pricing]);
 
   // A screen left up overnight must not file the next delivery under yesterday:
   // until a delivery starts, the date follows the calendar unless someone picked one.
@@ -366,7 +370,7 @@ export default function Receive() {
             <table className="tbl">
               <thead><tr>
                 <th className="first">Time</th><th>Game</th><th>Form</th><th>Serial</th><th className="r">Tickets</th>
-                <th /><th className="last" style={{ width: 80 }} />
+                <th className="r">Price</th><th /><th className="last" style={{ width: 170 }} />
               </tr></thead>
               <tbody>
                 {scanned.map((x) => (
@@ -376,8 +380,16 @@ export default function Receive() {
                     <td className="mono dim">{x.product.form_number}</td>
                     <td className="mono">{x.box.serial}</td>
                     <td className="r mono">{(Number(x.product.tickets) || 0).toLocaleString()}</td>
+                    <td className="r mono" style={{ whiteSpace: 'nowrap' }}>
+                      {isPriced(x.box, x.product) ? fmtMoney(boxPrice(x.box, x.product)) : <span className="dimmer">no price</span>}
+                      {isCustomPrice(x.box, x.product) && <span className="badge b-teal" style={{ marginLeft: 6 }}>custom</span>}
+                    </td>
                     <td>{po && !x.onPo && <span className="badge b-gold">not on PO</span>}</td>
-                    <td className="last r"><button className="btn ghost sm" onClick={() => undoOne(x.box.id).catch((e) => setToast(e.message))}>Undo</button></td>
+                    <td className="last r" style={{ whiteSpace: 'nowrap' }}>
+                      {can('receive') && <button className="btn ghost sm" title="This box cost something other than the game's price"
+                        onClick={() => setPricing({ box: x.box, product: x.product })}>Set price</button>}{' '}
+                      <button className="btn ghost sm" onClick={() => undoOne(x.box.id).catch((e) => setToast(e.message))}>Undo</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -412,6 +424,14 @@ export default function Receive() {
         <GamePickModal matches={choose} onClose={() => setChoose(null)}
           onPick={(p) => { setChoose(null); live.current.pending = p; setPending(p); flashFor(true);
             setToast(`${p.name} (form ${p.form_number}) — now scan the box serial.`); }} />
+      )}
+      {pricing && (
+        <BoxPriceModal boxes={[pricing.box]} product={pricing.product} pin={false}
+          onClose={() => setPricing(null)}
+          onSaved={(rows) => {
+            const nb = (rows || [])[0];
+            if (nb) setScanned((xs) => xs.map((x) => (x.box.id === nb.id ? { ...x, box: { ...x.box, ...nb } } : x)));
+          }} />
       )}
       {addGame && (
         <AddGameModal form={addGame.form} serial={addGame.serial}

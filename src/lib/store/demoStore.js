@@ -5,7 +5,8 @@ import { CATALOG } from '../../data/catalog.js';
 import { perBoxValue } from '../logic/pricing.js';
 import { transition } from '../logic/boxes.js';
 import { gameSnapshot, checkCount, atLocalNoonIso, localYmd } from '../logic/bc.js';
-import { normSerial } from '../logic/scan.js';
+import { normSerial, normCode } from '../logic/scan.js';
+import { boxRows } from '../logic/importBoxes.js';
 
 const uid = () => 'id_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
@@ -380,6 +381,69 @@ export class DemoStore {
     this._event('box.receive', 'boxes', box.id, { label: `Received ${product.name} #${s}`, product: product.id, serial: s, shipment_id: shipmentId });
     this._save();
     return { ...box };
+  }
+
+  /** Mirrors SupabaseStore.setBoxPrice. */
+  async setBoxPrice(boxIds, fields, { label, note } = {}) {
+    const ids = new Set(boxIds);
+    if (!ids.size) return [];
+    const out = [];
+    for (const b of this.db.boxes) if (ids.has(b.id)) { b.cost = fields.cost; b.price_tbd = !!fields.price_tbd; out.push({ ...b }); }
+    this._event('box.price', 'boxes', ids.size === 1 ? [...ids][0] : `${ids.size} boxes`, {
+      label: label || `Price set to $${Number(fields.cost).toFixed(2)} on ${ids.size} box${ids.size === 1 ? '' : 'es'}`,
+      ids: [...ids], cost: fields.cost, price_tbd: !!fields.price_tbd, note: note || null,
+    });
+    this._save();
+    return out;
+  }
+
+  /** Mirrors SupabaseStore.importBoxes. */
+  async importBoxes(plan, { hallId, fileName = 'spreadsheet', onProgress = () => {} } = {}) {
+    const idByKey = {};
+    let n = 0;
+    for (const g of plan.newGames) {
+      const { key, boxes: _b, ...fields } = g;
+      const there = fields.form_number && this.db.products.find((p) => normCode(p.form_number) === normCode(fields.form_number));
+      if (there) { idByKey[key] = there.id; continue; }
+      const row = { id: 'C' + Date.now() + String(n++).padStart(2, '0'), active: true, aliases: [], ...fields };
+      this.db.products.push(row);
+      idByKey[key] = row.id;
+    }
+    for (const gp of plan.gamePrices) {
+      const p = this.db.products.find((x) => x.id === gp.id);
+      if (p && !(Number(p.cost) > 0)) p.cost = gp.cost;
+    }
+    const pmap = Object.fromEntries(this.db.products.map((p) => [p.id, p]));
+    const shipByKey = {};
+    for (const d of plan.deliveries) {
+      if (d.existing_id) { shipByKey[d.key] = d.existing_id; continue; }
+      const row = { id: uid(), hall_id: hallId, po_id: null, invoice_no: d.invoice_no || '', received_on: d.received_on || localYmd(),
+        received_at: atLocalNoonIso(d.received_on || localYmd(), true), confirmed: true, invoice_photo_paths: [],
+        notes: `Imported from ${fileName}${d.distributor ? ' · ' + d.distributor : ''}` };
+      this.db.shipments.push(row);
+      shipByKey[d.key] = row.id;
+    }
+    const have = new Set(this.db.boxes.filter((b) => b.serial).map((b) => b.product_id + '|' + normSerial(b.serial)));
+    const all = boxRows(plan, {
+      hallId,
+      idFor: (it) => it.game.id || idByKey[it.game.key],
+      productFor: (id) => pmap[id],
+      shipmentFor: (k) => shipByKey[k] || null,
+      snapshot: gameSnapshot,
+      noonIso: (d) => (d ? atLocalNoonIso(d, false) : new Date().toISOString()),
+    });
+    const rows = all.filter((r) => !r.serial || !have.has(r.product_id + '|' + normSerial(r.serial)));
+    for (const r of rows) this.db.boxes.push({ id: uid(), po_id: null, adjustment_id: null, opened_at: null, sold_out_at: null, closed_at: null, ...r });
+    const value = Math.round(rows.reduce((a, r) => a + (Number(r.cost) || 0), 0) * 100) / 100;
+    this._event('box.import', 'boxes', 'import', {
+      label: `Imported ${rows.length} box${rows.length === 1 ? '' : 'es'} from ${fileName}`
+        + (plan.newGames.length ? `, ${plan.newGames.length} new game${plan.newGames.length === 1 ? '' : 's'}` : ''),
+      boxes: rows.length, value, file: fileName,
+    });
+    this._save();
+    onProgress('boxes', rows.length, rows.length);
+    return { boxes: rows.length, value, newGames: plan.newGames.length, gamePrices: plan.gamePrices.length,
+      deliveries: Object.keys(shipByKey).length, alreadyThere: all.length - rows.length };
   }
 
   /** Undo a receive: a claimed placeholder goes back on order, a created box is removed. */

@@ -576,3 +576,181 @@ test('tv: messages and art join the rotation; off screens are skipped; Freedom c
   assert.equal(all.items[2].amount, 350);
   assert.equal(cycleSeconds(pl), 34);
 });
+
+// ---------------------------------------------------------------- per-box prices
+const { boxPrice, isPriced, isCustomPrice, priceSpread, priceFields, sumPrices, netProfitFor } = await import('../src/lib/logic/boxPrice.js');
+
+test('a box is worth its own price; a box received before the game had a price takes the game\'s', () => {
+  const g = G({ cost: 42 });
+  assert.equal(boxPrice({ cost: 40, price_tbd: false }, g), 40);
+  assert.equal(boxPrice({ cost: 0, price_tbd: true }, g), 42);
+  assert.equal(boxPrice({ cost: 0, price_tbd: true }, G({ cost: 0 })), 0);
+  assert.equal(isPriced({ cost: 0, price_tbd: true }, G({ cost: 0 })), false);
+  assert.equal(isPriced({ cost: 0, price_tbd: false }, G({ cost: 0 })), true, '$0 is a real price (a free promo box)');
+});
+
+test('custom price = a box priced off its game\'s price', () => {
+  const g = G({ cost: 42 });
+  assert.equal(isCustomPrice({ cost: 40, price_tbd: false }, g), true);
+  assert.equal(isCustomPrice({ cost: 42, price_tbd: false }, g), false);
+  assert.equal(isCustomPrice({ cost: 0, price_tbd: true }, g), false);
+});
+
+test('price spread across boxes of one game', () => {
+  const g = G({ cost: 0 });
+  const s = priceSpread([{ cost: 40, price_tbd: false }, { cost: 42, price_tbd: false }, { cost: 0, price_tbd: true }], g);
+  assert.deepEqual(s, { min: 40, max: 42, mixed: true, unpriced: 1 });
+  assert.equal(sumPrices([{ product_id: 'G1', cost: 40, price_tbd: false }, { product_id: 'G1', cost: 0, price_tbd: true }], { G1: G({ cost: 49 }) }), 89);
+});
+
+test('priceFields: a number sets the box\'s own price; null puts it back on the game', () => {
+  assert.deepEqual(priceFields('41.5', G()), { cost: 41.5, price_tbd: false });
+  assert.deepEqual(priceFields(null, G({ cost: 49 })), { cost: 49, price_tbd: false });
+  assert.deepEqual(priceFields(null, G({ cost: 0 })), { cost: 0, price_tbd: true });
+  assert.throws(() => priceFields('abc', G()));
+  assert.throws(() => priceFields('-3', G()));
+});
+
+test('net profit follows the box: ideal profit − its price − non-cash prizes', () => {
+  assert.equal(netProfitFor({ ideal_profit: 280, non_cash_prize_value: 0 }, 49), 231);
+  assert.equal(netProfitFor({ ideal_profit: 280 }, null), null);
+});
+
+test('the report prints each box\'s own price and the net profit that follows from it', () => {
+  const g = G({ id: 'G1', cost: 49 });
+  const mk = (id, cost, tbd) => ({ id, product_id: 'G1', state: 'sold_out', serial: id, cost, price_tbd: tbd,
+    opened_at: '2026-11-02T19:00:00Z', sold_out_at: '2026-11-02T22:00:00Z', closed_on: '2026-11-02', opened_on: '2026-11-02' });
+  const r = buildReport({ boxes: [mk('a', 45, false), mk('b', 0, true)], products: [g], vendors, shipments: [],
+    period: { from: '2026-11-02', to: '2026-11-02' } });
+  const by = Object.fromEntries(r.closed.map((x) => [x.b.id, x]));
+  assert.equal(by.a.cost, 45); assert.equal(by.a.net, 235);
+  assert.equal(by.b.cost, 49, 'unpriced box falls back to the game price'); assert.equal(by.b.net, 231);
+  assert.equal(r.summary.netProfit, 466);
+});
+
+test('store: setBoxPrice prices boxes one at a time or together, and logs it', async () => {
+  const s = await freshStore();
+  const g = await prod(s, 'CR3');
+  const sh = await s.createShipment({ hall_id: 'bc', invoice_no: '1', received_on: localYmd() });
+  const a = await s.receiveBox({ hallId: 'bc', shipmentId: sh.id, product: g, serial: 'A1' });
+  const b = await s.receiveBox({ hallId: 'bc', shipmentId: sh.id, product: g, serial: 'A2' });
+  await s.setBoxPrice([a.id, b.id], priceFields(40, g), { note: 'promo' });
+  const bx = (await s.getBoxes('bc')).filter((x) => x.id === a.id || x.id === b.id);
+  assert.ok(bx.every((x) => x.cost === 40 && x.price_tbd === false));
+  assert.equal((await s.getProducts()).find((p) => p.id === g.id).cost, g.cost, 'the game price is untouched');
+  const ev = (await s.getEvents(5)).find((e) => e.kind === 'box.price');
+  assert.equal(ev.detail.note, 'promo');
+});
+
+// ---------------------------------------------------------------- bulk import
+const { planImport, parseCsv, parseDate, gameByForm, matchGame } = await import('../src/lib/logic/importBoxes.js');
+const HEAD = 'Game Serial #,Distributor,Invoice #,Invoice Date,Name of Game,Game Form #,Date put in play,Date removed from play,Ideal Gross Receits,Ideal Cash Prizes,Ideal Profit,Gross Receipts,Total Cash Prizes,Gross Profit,Cash in Hand,Short,Over,Cost of Game,Non Cash Prize Value,Net Profit';
+const row = (serial, dist, inv, date, name, form, cost, { igr = 945, icp = 665, ip = 280, play = '', off = '' } = {}) =>
+  [serial, dist, inv, date, name, form, play, off, `"$${igr}.00"`, `$${icp}.00`, `$${ip}.00`, '', '', '', '', '', '', `$${cost}`, '$0.00', '$0.00'].join(',');
+const IMPORT_PRODUCTS = [
+  G({ id: 'G1', name: '4 Corner - $500', form_number: 'CR3', cost: 0 }),
+  G({ id: 'G2', name: 'Get the Rest', form_number: '53379', vendor_id: 'clk', cost: 0 }),
+  G({ id: 'G3', name: '$599 Flashboard', form_number: 'BP53380', vendor_id: 'tm', cost: 0 }),
+  G({ id: 'G4', name: 'Best Friends', form_number: 'BFR500', cost: 89 }),
+  G({ id: 'G5', name: 'Be-Witched', form_number: '52395', vendor_id: 'tm', cost: 0 }),
+];
+const IMPORT_VENDORS = [{ id: 'lib', name: 'Liberty Gaming' }, { id: 'tm', name: 'T&M Merchandising, Inc.' }, { id: 'clk', name: 'Clarko' }, { id: 'lan', name: 'Lancaster' }];
+
+test('csv: quotes, commas inside money, CRLF and a BOM', () => {
+  const r = parseCsv('﻿a,b\r\n"x, y","$1,995.00"\r\n');
+  assert.deepEqual(r, [['a', 'b'], ['x, y', '$1,995.00']]);
+});
+
+test('dates: a typo\'d year like 2206 is read as 2026, and says so', () => {
+  assert.deepEqual(parseDate('8/31/2026', { thisYear: 2026 }), { ymd: '2026-08-31', fixed: null });
+  assert.deepEqual(parseDate('10/12/2206', { thisYear: 2026 }), { ymd: '2026-10-12', fixed: '10/12/2206' });
+  assert.ok(parseDate('13/40/2026').error);
+  assert.equal(parseDate(''), null);
+});
+
+test('form numbers match with the manufacturer prefix on (IGCR3, GPSBFR500), never on a stripped stub', () => {
+  assert.equal(gameByForm(IMPORT_PRODUCTS, 'igcr3').id, 'G1');
+  assert.equal(gameByForm(IMPORT_PRODUCTS, 'GPSBFR500').id, 'G4');
+  assert.equal(gameByForm(IMPORT_PRODUCTS, 'bp53379').id, 'G2');
+  assert.equal(gameByForm(IMPORT_PRODUCTS, 'XX'), null);
+});
+
+test('a form number that names another game loses to a name that clearly names this one', () => {
+  const m = matchGame(IMPORT_PRODUCTS, 'Get the Rest', 'BP53380');
+  assert.equal(m.product.id, 'G2');
+  assert.match(m.warning, /\$599 Flashboard/);
+  assert.equal(matchGame(IMPORT_PRODUCTS, 'Four Corner Bingo $500', 'IGCR3').product.id, 'G1');
+  assert.equal(matchGame(IMPORT_PRODUCTS, 'Rocket Ball', 'TC6517').product, null);
+});
+
+test('import plan: prices, auto-fill, duplicates, new games, already-there boxes', () => {
+  const csv = [HEAD,
+    row('2617829', 'liberty Gaming', '4265', '4/27/2026', '4 Corner $500', 'IGCR3', '49.00'),
+    row('2617830', 'liberty Gaming', '4265', '4/27/2026', '4 Corner $500', 'IGCR3', '48.00'),
+    row('g000GN', 'Clarko', 'I14082TR20', '10/19/2026', 'Get the Rest', 'bp53379', '55.00'),
+    row('g000EJ', 'Clarko', 'I14082TR21', '10/20/2026', 'Get the Rest', 'bp53380', '55.00'),
+    row('g000ES', 'Clarko', 'I14082TR24', '10/23/2026', 'Get the Rest', 'bp53383', '55.00'),
+    row('0003g', '"T&M Merchandising, Inc"', '152238', '9/3/2026', 'Be Witched', 'bp52395', '18.00'),
+    row('bew0003g', '"T&M Merchandising, Inc"', '152238', '9/3/2026', 'Be-witched', 'bp52395', '18.00'),
+    row('0003g', '"T&M Merchandising, Inc"', '152238', '9/3/2026', 'Be Witched', 'bp52395', '18.00'),
+    row('001639', 'liberty Gaming', '4265', '4/27/2026', 'Rocket Ball', 'tc6517', '15.50', { igr: 154, icp: 100, ip: 54 }),
+    row('', 'liberty Gaming', '3768', '2/16/2026', '4 Corner $500', 'IGCR3', '49.00'),
+    row('OLD1', 'liberty Gaming', '3768', '10/12/2206', '4 Corner $500', 'IGCR3', '1.00', { play: '11/1/2026' }),
+  ].join('\n');
+  const plan = planImport(csv, { products: IMPORT_PRODUCTS, vendors: IMPORT_VENDORS,
+    boxes: [{ product_id: 'G1', serial: '2617830', state: 'in_inventory' }], shipments: [] }, { thisYear: 2026 });
+  const at = (line) => plan.items.find((it) => it.line === line);
+  assert.equal(at(2).include, true); assert.equal(at(2).cost, 49);
+  assert.match(at(3).skip, /Already in the system/);
+  // auto-fill put back to line 4's invoice, date and form
+  assert.equal(at(5).invoiceNo, 'I14082TR20'); assert.equal(at(5).invoiceDate, '2026-10-19'); assert.equal(at(5).product.id, 'G2');
+  assert.equal(at(6).invoiceNo, 'I14082TR20'); assert.equal(at(6).form, 'BP53379');
+  assert.deepEqual(plan.autofillRows.sort(), [3, 4]);
+  // Be-Witched: prefixed serial held back, exact repeat skipped
+  assert.equal(at(7).include, true);
+  assert.equal(at(8).include, false); assert.match(at(8).hold, /same box as line 7/);
+  assert.match(at(9).skip, /Same box as line 7/);
+  // a new game, at its own price
+  assert.equal(at(10).how, 'new');
+  assert.deepEqual(plan.newGames.map((g) => [g.name, g.form_number, g.vendor_id, g.cost, g.tickets]), [['Rocket Ball', 'TC6517', 'lib', 15.5, 154]]);
+  // no serial: held back; bad year fixed; a price far off the usual flagged; opened state
+  assert.equal(at(11).include, false);
+  assert.equal(at(12).invoiceDate, '2026-10-12');
+  assert.ok(at(12).warnings.some((w) => /2206/.test(w)) && at(12).warnings.some((w) => /far from the usual/.test(w)));
+  assert.equal(at(12).state, 'opened');
+  // blank game prices get the price most boxes cost
+  assert.deepEqual(plan.gamePrices.map((g) => [g.id, g.cost]).sort(), [['G1', 49], ['G2', 55], ['G5', 18]]);
+  // switching auto-fill correction off leaves the rows as typed
+  const raw = planImport(csv, { products: IMPORT_PRODUCTS, vendors: IMPORT_VENDORS }, { thisYear: 2026, fixAutofill: false });
+  assert.equal(raw.items.find((it) => it.line === 5).invoiceNo, 'I14082TR21');
+  // a hand pick wins
+  const picked = planImport(csv, { products: IMPORT_PRODUCTS, vendors: IMPORT_VENDORS }, { thisYear: 2026, overrides: { 8: 'G1' }, include: { 9: false } });
+  assert.equal(picked.items[8].product.id, 'G1'); assert.equal(picked.newGames.length, 0);
+});
+
+test('store: importBoxes brings boxes in with their own prices, and a second run adds nothing', async () => {
+  const s = await freshStore();
+  const products = await s.getProducts();
+  const csv = [HEAD,
+    row('IMP1', 'liberty Gaming', '9001', '4/27/2026', '4 Corner $500', 'IGCR3', '49.00'),
+    row('IMP2', 'liberty Gaming', '9001', '4/27/2026', '4 Corner $500', 'IGCR3', '45.00'),
+    row('IMP3', 'liberty Gaming', '9002', '5/1/2026', 'Rocket Ball', 'tc6517', '15.50', { igr: 154, icp: 100, ip: 54 }),
+  ].join('\n');
+  const plan = planImport(csv, { products, vendors: await s.getVendors(), boxes: await s.getBoxes('bc'), shipments: await s.getShipments('bc') });
+  const r = await s.importBoxes(plan, { hallId: 'bc', fileName: 't.csv' });
+  assert.equal(r.boxes, 3); assert.equal(r.newGames, 1); assert.equal(r.deliveries, 2); assert.equal(r.value, 109.5);
+  const all = await s.getBoxes('bc');
+  const imp = all.filter((b) => b.serial.startsWith('IMP'));
+  assert.deepEqual(imp.map((b) => [b.serial, b.cost, b.price_tbd, b.state]).sort(),
+    [['IMP1', 49, false, 'in_inventory'], ['IMP2', 45, false, 'in_inventory'], ['IMP3', 15.5, false, 'in_inventory']]);
+  const rocket = (await s.getProducts()).find((p) => p.name === 'Rocket Ball');
+  assert.equal(rocket.form_number, 'TC6517'); assert.equal(rocket.tickets, 154);
+  assert.equal(imp.find((b) => b.serial === 'IMP3').product_id, rocket.id);
+  assert.equal(imp.find((b) => b.serial === 'IMP1').game_snapshot.ideal_gross_receipts, 945);
+  // again: nothing new
+  const again = planImport(csv, { products: await s.getProducts(), vendors: await s.getVendors(), boxes: await s.getBoxes('bc'), shipments: await s.getShipments('bc') });
+  assert.equal(again.totals.importing, 0);
+  const r2 = await s.importBoxes(plan, { hallId: 'bc', fileName: 't.csv' });
+  assert.equal(r2.alreadyThere, 3);
+  assert.equal((await s.getProducts()).filter((p) => p.name === 'Rocket Ball').length, 1, 'a stopped-then-rerun import never adds a game twice');
+});

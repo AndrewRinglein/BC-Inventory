@@ -7,7 +7,8 @@ import { perBoxValue } from '../logic/pricing.js';
 import { round2 } from '../logic/po.js';
 import { gameSnapshot, checkCount, atLocalNoonIso, localYmd } from '../logic/bc.js';
 import { transition } from '../logic/boxes.js';
-import { normSerial } from '../logic/scan.js';
+import { normSerial, normCode } from '../logic/scan.js';
+import { boxRows } from '../logic/importBoxes.js';
 
 const ok = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
 
@@ -426,6 +427,92 @@ export class SupabaseStore {
       label: `Received ${product.name} #${s}`, product: product.id, serial: s, shipment_id: shipmentId,
     });
     return box;
+  }
+
+  /**
+   * Give boxes a price of their own (or put them back on the game's price).
+   * `fields` comes from priceFields(): { cost, price_tbd }. Any state — a box that
+   * has sold out can still have its price corrected for the books.
+   */
+  async setBoxPrice(boxIds, fields, { label, note } = {}) {
+    const ids = [...new Set(boxIds)];
+    if (!ids.length) return [];
+    const rows = ok(await this.sb.from('boxes').update({ cost: fields.cost, price_tbd: !!fields.price_tbd })
+      .in('id', ids).select());
+    await this.logEvent('box.price', 'boxes', ids.length === 1 ? ids[0] : `${ids.length} boxes`, {
+      label: label || `Price set to $${Number(fields.cost).toFixed(2)} on ${ids.length} box${ids.length === 1 ? '' : 'es'}`,
+      ids, cost: fields.cost, price_tbd: !!fields.price_tbd, note: note || null,
+    });
+    return rows;
+  }
+
+  /**
+   * Carry out an import plan (logic/importBoxes.js planImport). New games first, then
+   * blank game prices, then one delivery per invoice, then the boxes in batches.
+   * Safe to run twice: boxes already in the system are left out, and an invoice
+   * already received on that day is reused.
+   */
+  async importBoxes(plan, { hallId, fileName = 'spreadsheet', onProgress = () => {} } = {}) {
+    const idByKey = {};
+    let n = 0;
+    const before = await this.getProducts();
+    for (const g of plan.newGames) {
+      const { key, boxes: _b, ...fields } = g;
+      // added by an earlier run that stopped part-way: use it, don't add it twice
+      const there = fields.form_number && before.find((p) => normCode(p.form_number) === normCode(fields.form_number));
+      if (there) { idByKey[key] = there.id; continue; }
+      const row = ok(await this.sb.from('products').insert({ id: 'C' + Date.now() + String(n++).padStart(2, '0'), ...fields }).select().single());
+      idByKey[key] = row.id;
+    }
+    for (const gp of plan.gamePrices) {
+      ok(await this.sb.from('products').update({ cost: gp.cost }).eq('id', gp.id).or('cost.is.null,cost.eq.0'));
+    }
+    onProgress('games');
+    const products = await this.getProducts();
+    const pmap = Object.fromEntries(products.map((p) => [p.id, p]));
+    const shipByKey = {};
+    for (const d of plan.deliveries) {
+      if (d.existing_id) { shipByKey[d.key] = d.existing_id; continue; }
+      const s = ok(await this.sb.from('shipments').insert({
+        hall_id: hallId, invoice_no: d.invoice_no || '', received_on: d.received_on || localYmd(),
+        received_at: atLocalNoonIso(d.received_on || localYmd(), true), confirmed: true,
+        notes: `Imported from ${fileName}${d.distributor ? ' · ' + d.distributor : ''}`,
+      }).select().single());
+      shipByKey[d.key] = s.id;
+    }
+    onProgress('deliveries');
+    let rows = boxRows(plan, {
+      hallId,
+      idFor: (it) => it.game.id || idByKey[it.game.key],
+      productFor: (id) => pmap[id],
+      shipmentFor: (k) => shipByKey[k] || null,
+      snapshot: gameSnapshot,
+      noonIso: (d) => (d ? atLocalNoonIso(d, false) : new Date().toISOString()),
+    });
+    // a box received since the preview (or by an earlier, interrupted run) stays as it is
+    const pids = [...new Set(rows.map((r) => r.product_id))];
+    const have = new Set();
+    for (let i = 0; i < pids.length; i += 50) {
+      const got = ok(await this.sb.from('boxes').select('product_id,serial').in('product_id', pids.slice(i, i + 50)).neq('serial', ''));
+      for (const b of got) have.add(b.product_id + '|' + normSerial(b.serial));
+    }
+    const already = rows.filter((r) => r.serial && have.has(r.product_id + '|' + normSerial(r.serial))).length;
+    rows = rows.filter((r) => !r.serial || !have.has(r.product_id + '|' + normSerial(r.serial)));
+    let done = 0;
+    for (let i = 0; i < rows.length; i += 100) {
+      ok(await this.sb.from('boxes').insert(rows.slice(i, i + 100)));
+      done += Math.min(100, rows.length - i);
+      onProgress('boxes', done, rows.length);
+    }
+    const value = round2(rows.reduce((a, r) => a + (Number(r.cost) || 0), 0));
+    await this.logEvent('box.import', 'boxes', 'import', {
+      label: `Imported ${done} box${done === 1 ? '' : 'es'} from ${fileName}`
+        + (plan.newGames.length ? `, ${plan.newGames.length} new game${plan.newGames.length === 1 ? '' : 's'}` : ''),
+      boxes: done, value, file: fileName, new_games: plan.newGames.map((g) => g.name),
+      game_prices: plan.gamePrices.length, deliveries: Object.keys(shipByKey).length, already_there: already,
+    });
+    return { boxes: done, value, newGames: plan.newGames.length, gamePrices: plan.gamePrices.length,
+      deliveries: Object.keys(shipByKey).length, alreadyThere: already };
   }
 
   /** Undo a receive: a claimed placeholder goes back on order, a created box is removed. */

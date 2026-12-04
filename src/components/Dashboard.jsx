@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react';
+import { boxPrice } from '../lib/logic/boxPrice.js';
 import { AppCtx } from '../App.jsx';
 import { fmtMoney, sumMoney, bySentDesc, fmtOrderDate } from '../lib/logic/po.js';
 import { closedAt } from '../lib/logic/boxes.js';
@@ -32,7 +33,8 @@ export default function Dashboard() {
   const openedMonth = boxes.filter((b) => monthOf(b.opened_at) === thisMonth).length;
   const soldMonth = boxes.filter((b) => b.state === 'sold_out' && monthOf(closedAt(b)) === thisMonth).length;
   const unsoldMonth = boxes.filter((b) => b.state === 'closed_unsold' && monthOf(closedAt(b)) === thisMonth).length;
-  const liveVal = sumMoney(live, (b) => b.cost);
+  const pmap = Object.fromEntries(products.map((p) => [p.id, p]));
+  const liveVal = sumMoney(live, (b) => boxPrice(b, pmap[b.product_id]));
   // boxes on an archived order aren't really in transit any more — the order left
   // the working views, so it shouldn't keep feeding the dashboard a number
   const liveIds = new Set(pos.map((p) => p.id));

@@ -27,6 +27,8 @@ import SettingsScreen from '../src/components/SettingsScreen.jsx';
 import Sidebar from '../src/components/Sidebar.jsx';
 import AddGameModal from '../src/components/AddGameModal.jsx';
 import UpdateGame from '../src/components/UpdateGame.jsx';
+import ImportBoxes from '../src/components/ImportBoxes.jsx';
+import BoxPriceModal from '../src/components/BoxPriceModal.jsx';
 import { localYmd } from '../src/lib/logic/bc.js';
 
 const today = localYmd();
@@ -80,7 +82,8 @@ const ctx = {
 
 const SCREENS = {
   Dashboard, Purchase, Review, Receive, Open, Inventory, Orders, Accounting,
-  Games, History, SettingsScreen, Sidebar,
+  Games, History, SettingsScreen, Sidebar, ImportBoxes,
+  BoxPriceModal: (p) => <BoxPriceModal boxes={[boxes[1]]} product={products[1]} onClose={() => {}} {...p} />,
   Reports: (p) => <Reports initialShipments={[{ id: 's1', hall_id: 'bc', invoice_no: '55102', received_on: today }]} {...p} />,
   Adjust: (p) => <Adjust onClose={() => {}} {...p} />,
   AddGameModal: (p) => <AddGameModal form="XYZ1" serial="991" onClose={() => {}} {...p} />,
@@ -125,6 +128,16 @@ const strip = (html) => html.replace(/<!-- -->/g, '');
 
   const inv = strip(render(Inventory));
   check('Inventory counts sealed and open boxes', inv.includes('1 sealed') && inv.includes('1 open'));
+
+  check('Inventory offers Import boxes to the admin', inv.includes('Import boxes'));
+  const mixed = strip(render(Inventory, { ...ctx, boxes: [...boxes,
+    { id: 'b6', hall_id: 'bc', product_id: 'G2', state: 'in_inventory', serial: '779', cost: '455.00', price_tbd: false }] }));
+  check('Inventory shows the price range when boxes of a game cost different amounts', mixed.includes('$455.00–$470.00'));
+  check('Inventory values stock at each box\'s own price', mixed.includes('$925.00'));
+  const bpm = strip(render(SCREENS.BoxPriceModal));
+  check('Set price shows the box and the game price', bpm.includes('#777') && bpm.includes('Game price') && bpm.includes('Save price'));
+  const imp = strip(render(ImportBoxes));
+  check('Import boxes starts with a file picker', imp.includes('Choose the spreadsheet (CSV)'));
 
   const purch = strip(render(Purchase));
   check('Purchase shows a ? for a game with no cost', purch.includes('>?<'));

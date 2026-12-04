@@ -18,6 +18,7 @@ import Games from './components/Games.jsx';
 import SettingsScreen from './components/SettingsScreen.jsx';
 import History from './components/History.jsx';
 import Progressives from './components/Progressives.jsx';
+import ImportBoxes from './components/ImportBoxes.jsx';
 import { PinModal } from './components/PinModal.jsx';
 
 export const AppCtx = React.createContext(null);
@@ -203,7 +204,7 @@ export default function App() {
   const SCREENS = {
     dashboard: Dashboard, purchase: Purchase, review: Review, receive: Receive, open: Open,
     reports: Reports, inventory: Inventory, orders: Orders, accounting: Accounting,
-    games: Games, settings: SettingsScreen, history: History, progressives: Progressives,
+    games: Games, settings: SettingsScreen, history: History, progressives: Progressives, import: ImportBoxes,
   };
   const Screen = SCREENS[screen] || Dashboard;
 

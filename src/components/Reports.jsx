@@ -25,7 +25,7 @@ const COLUMNS = [
   ['icp', 'Ideal cash prize', (r) => num(r.g.ideal_cash_prize), true],
   ['ip', 'Ideal profit', (r) => num(r.g.ideal_profit), true],
   ['ncp', 'Non-cash prize value', (r) => num(r.g.non_cash_prize_value), true],
-  ['np', 'Net profit', (r) => num(r.g.net_profit), true],
+  ['np', 'Net profit', (r) => r.net, true],
   ['prog', 'Amount to progressive', (r) => num(r.g.progressive_amount), true],
   ['cost', 'Cost of game', (r) => r.cost, true],
 ];

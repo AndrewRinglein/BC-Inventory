@@ -43,6 +43,7 @@ export default function Sidebar() {
       <Item id="games" label={can('editCatalog') ? 'Add / Update Games' : 'Game Catalog'}
         badge={toUpdate || null} gold
         title={toUpdate ? `${toUpdate} game${toUpdate === 1 ? '' : 's'} have a blank cost, ticket count, form number or distributor` : ''} />
+      {can('settings') && <Item id="import" label="Import Boxes" title="Bring in boxes from a spreadsheet (CSV), each with its own price" />}
       {can('settings') && <Item id="settings" label="Settings" />}
       <div className="sb-sec">Training</div>
       {IS_SANDBOX ? (
